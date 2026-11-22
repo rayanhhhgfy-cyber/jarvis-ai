@@ -1696,6 +1696,61 @@ async def test_fetch_briefing_news_uses_google_news_rss(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_fetch_briefing_news_keeps_dates(monkeypatch):
+    """Headlines carry the story's date, so the briefing can print it."""
+    from backend.services.dm_responder import _fetch_briefing_news
+    from backend.services.web_search_service import WebSearchService
+
+    async def _fake_rss(self, url, max_results=5):
+        now = datetime.now(UTC)
+        return [
+            {"title": "Fresh world story", "snippet": "Reuters", "url": "https://news.google.com/rss/articles/1", "source": "Reuters", "date": now.isoformat()},
+            {"title": "Undated world story", "snippet": "AP", "url": "https://news.google.com/rss/articles/2", "source": "AP"},
+        ]
+
+    async def _failing_search(self, query, max_results=5):
+        raise AssertionError("search backend must not run when RSS has fresh rows")
+
+    monkeypatch.setattr(WebSearchService, "rss", _fake_rss)
+    monkeypatch.setattr(WebSearchService, "search", _failing_search)
+    headlines = await _fetch_briefing_news("en")
+    world = [h for h in headlines if h["group"] == "World"]
+    assert world[0]["date"] != ""
+    assert datetime.fromisoformat(world[0]["date"]).date() == datetime.now(UTC).date()
+    assert world[1]["date"] == ""  # undated source row: no invented date
+
+
+@pytest.mark.asyncio
+async def test_fetch_briefing_news_fallback_drops_stale_rows(monkeypatch):
+    """The plain-search fallback applies the same 48h cutoff as RSS."""
+    from backend.services.dm_responder import _fetch_briefing_news
+    from backend.services.web_search_service import WebSearchService
+
+    async def _fake_rss_empty(self, url, max_results=5):
+        return []
+
+    async def _fake_news_empty(self, query, max_results=5):
+        return []
+
+    async def _fake_search(self, query, max_results=5):
+        now = datetime.now(UTC)
+        return [
+            {"title": "Fresh fallback story", "snippet": "S.", "url": "https://x.example/1", "date": now.isoformat()},
+            {"title": "Stale fallback story", "snippet": "S.", "url": "https://x.example/2", "date": (now - timedelta(days=5)).isoformat()},
+            {"title": "Undated fallback story", "snippet": "S.", "url": "https://x.example/3"},
+        ]
+
+    monkeypatch.setattr(WebSearchService, "rss", _fake_rss_empty)
+    monkeypatch.setattr(WebSearchService, "news", _fake_news_empty)
+    monkeypatch.setattr(WebSearchService, "search", _fake_search)
+    headlines = await _fetch_briefing_news("en")
+    titles = [h["title"] for h in headlines]
+    assert "Stale fallback story" not in titles
+    assert "Fresh fallback story" in titles
+    assert "Undated fallback story" in titles  # last resort, still passes
+
+
+@pytest.mark.asyncio
 async def test_send_morning_briefing_with_news(tmp_path, monkeypatch):
     """The briefing includes a news section from the live web search."""
     from backend.services.dm_responder import DMResponder
@@ -1726,6 +1781,53 @@ async def test_send_morning_briefing_with_news(tmp_path, monkeypatch):
     assert "Today's news" in sent[0]
     assert "World headline one" in sent[0]
     assert "Jordan headline" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_send_morning_briefing_news_shows_dates(tmp_path, monkeypatch):
+    """Every dated headline prints its age: today, yesterday, or the date."""
+    from zoneinfo import ZoneInfo
+
+    from backend.services.dm_responder import DMResponder
+
+    amman = ZoneInfo("Asia/Amman")
+    now = datetime.now(amman)
+    today_iso = now.isoformat()
+    yesterday_iso = (now - timedelta(days=1)).isoformat()
+    older = now - timedelta(days=2)
+    older_iso = older.isoformat()
+    older_label = older.strftime("%a %d %b")
+
+    responder = DMResponder(seen_path=str(tmp_path / "dm_seen.json"))
+    sent = []
+
+    async def _noop_coro(value):
+        return value
+
+    monkeypatch.setattr(
+        "backend.services.telegram_notifier.send_telegram_message",
+        lambda text, client=None: _noop_coro(sent.append(text) or True),
+    )
+    monkeypatch.setattr(
+        "backend.services.dm_responder._fetch_irbid_weather",
+        lambda: _noop_coro(None),
+    )
+    monkeypatch.setattr(
+        "backend.services.dm_responder._fetch_briefing_news",
+        lambda language="en": _noop_coro([
+            {"group": "World", "title": "Today story", "snippet": "Reuters", "date": today_iso},
+            {"group": "World", "title": "Yesterday story", "snippet": "AP", "date": yesterday_iso},
+            {"group": "Jordan", "title": "Older story", "snippet": "Euronews", "date": older_iso},
+            {"group": "Jordan", "title": "Undated story", "snippet": "BBC", "date": ""},
+        ]),
+    )
+    assert await responder.send_morning_briefing() is True
+    assert len(sent) == 1
+    assert "Today story — Reuters (today)" in sent[0]
+    assert "Yesterday story — AP (yesterday)" in sent[0]
+    assert f"Older story — Euronews ({older_label})" in sent[0]
+    assert "Undated story — BBC" in sent[0]
+    assert sent[0].count("(") == 3  # the undated line gets no label
 
 
 @pytest.mark.asyncio

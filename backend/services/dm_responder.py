@@ -191,6 +191,8 @@ _BRIEFING_LABELS: dict[str, dict[str, str]] = {
         "birthday_today": "birthday is today",
         "birthday_tomorrow": "birthday is tomorrow",
         "news": "Today's news",
+        "today": "today",
+        "yesterday": "yesterday",
         "dms": "Overnight DMs",
         "needs_you": "need you — check the app.",
     },
@@ -204,6 +206,8 @@ _BRIEFING_LABELS: dict[str, dict[str, str]] = {
         "birthday_today": "عيد ميلاده اليوم",
         "birthday_tomorrow": "عيد ميلاده غداً",
         "news": "أخبار اليوم",
+        "today": "اليوم",
+        "yesterday": "أمس",
         "dms": "رسائل الليلة الماضية",
         "needs_you": "يحتاجونك — افتح التطبيق.",
     },
@@ -316,6 +320,31 @@ def _is_briefing_news_junk(url: str) -> bool:
     return any(host == bad or host.endswith("." + bad) for bad in _BRIEFING_NEWS_BAD_HOSTS)
 
 
+def _briefing_news_date_label(raw: str, today, labels: dict[str, str]) -> str:
+    """Short age label for one briefing headline, or "" when undated.
+
+    The briefing prints the feed's own date next to each headline —
+    "today", "yesterday", or "Fri 20 Nov" — so a two-day-old story
+    never reads as this morning's news. Dates are compared in Amman
+    time, the same day the briefing header shows. Never invents a
+    date: a missing or unparseable date gets no label at all.
+    """
+    if not (raw or "").strip():
+        return ""
+    try:
+        when = datetime.fromisoformat(raw.strip())
+    except ValueError:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    day = when.astimezone(_AMMAN).date()
+    if day == today:
+        return labels.get("today", "today")
+    if day == today - timedelta(days=1):
+        return labels.get("yesterday", "yesterday")
+    return day.strftime("%a %d %b")
+
+
 async def _fetch_briefing_news(language: str = "en") -> list[dict[str, str]]:
     """Top news for the morning briefing, from Google News RSS.
 
@@ -332,9 +361,11 @@ async def _fetch_briefing_news(language: str = "en") -> list[dict[str, str]]:
     the freshest headlines win. A group that comes back empty or fails
     is retried once — the feed and the search backends are flaky, and
     a single transient failure should not cost Sir that group's
-    headlines. Returns [{group, title, snippet}] — at most two
+    headlines. Returns [{group, title, snippet, date}] — at most two
     headlines per group. Empty when every source fails twice (the
-    briefing still goes out).
+    briefing still goes out). Date is the story's ISO-8601 timestamp
+    ("" when the source gave none), so the briefing can print it next
+    to the headline.
     """
     import asyncio
     from datetime import datetime, timedelta, timezone
@@ -435,8 +466,12 @@ async def _fetch_briefing_news(language: str = "en") -> list[dict[str, str]]:
                 row for row in plain_rows
                 if not _is_briefing_news_junk(row.get("url") or "")
             ]
-            if plain_rows:
-                return plain_rows[:2]
+            # Same 48h cutoff as the RSS/news paths: a dated story
+            # older than the cutoff never sneaks in through the
+            # fallback. Undated rows still pass (last resort, as above).
+            ordered = _ordered(plain_rows)
+            if ordered:
+                return ordered[:2]
             if attempt == 1:
                 await asyncio.sleep(1.0)
         return []
@@ -460,8 +495,16 @@ async def _fetch_briefing_news(language: str = "en") -> list[dict[str, str]]:
         for row in result[:2]:
             title = (row.get("title") or "").strip()
             snippet = _clean_snippet(row.get("snippet") or "")
+            when = _news_date(row)
             if title:
-                headlines.append({"group": group, "title": title, "snippet": snippet})
+                headlines.append(
+                    {
+                        "group": group,
+                        "title": title,
+                        "snippet": snippet,
+                        "date": when.isoformat() if when else "",
+                    }
+                )
     return headlines
 
 
@@ -1116,6 +1159,11 @@ class DMResponder:
                         # [:120] slice ended headlines with "trust",
                         # "stori", "Jor".
                         text += f" — {textwrap.shorten(item['snippet'], width=120, placeholder='…')}"
+                    # The feed's own date, so a Friday story never
+                    # reads as this morning's news.
+                    label = _briefing_news_date_label(item.get("date") or "", today, labels)
+                    if label:
+                        text += f" ({label})"
                     lines.append(f"• {text}")
 
         # Today's calendar.
