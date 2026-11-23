@@ -537,7 +537,11 @@ async def test_briefing_news_retries_failed_group(monkeypatch):
     async def fake_rss_empty(self, url, max_results=5):
         return []  # no feed: exercise the search fallback path
 
+    async def fake_news_empty(self, query, max_results=5):
+        return []  # no news rows either, so the plain-search retry runs
+
     monkeypatch.setattr(search_mod.WebSearchService, "rss", fake_rss_empty)
+    monkeypatch.setattr(search_mod.WebSearchService, "news", fake_news_empty)
     monkeypatch.setattr(search_mod.WebSearchService, "search", fake_search)
     headlines = await _fetch_briefing_news("en")
     # 4 groups x 2 headlines, all recovered on the retry.

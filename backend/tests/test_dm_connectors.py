@@ -1661,7 +1661,11 @@ async def test_fetch_briefing_news(monkeypatch):
     async def _fake_rss_empty(self, url, max_results=5):
         return []  # no feed: exercise the search fallback path
 
+    async def _fake_news_empty(self, query, max_results=5):
+        return []  # no news rows either, so the plain-search fallback runs
+
     monkeypatch.setattr(WebSearchService, "rss", _fake_rss_empty)
+    monkeypatch.setattr(WebSearchService, "news", _fake_news_empty)
     monkeypatch.setattr(WebSearchService, "search", _fake_search)
     headlines = await _fetch_briefing_news("en")
     world = [h for h in headlines if h["group"] == "World"]
