@@ -42,4 +42,4 @@ dependencies = [
 ]
 
 [tool.vercel]
-entrypoint = "backend.main:app"
+entrypoint = "backend.vercel_app:app"
