@@ -47,6 +47,21 @@ MODELS: dict[str, dict[str, str]] = {
         "label": "Gemini 2.5 Flash",
         "description": "Google AI Studio free tier, 1,500/day. Needs a free Gemini key.",
     },
+    "jarvisai-sol": {
+        "provider": "jarvisai",
+        "label": "JarvisAI GPT-6.1 Sol",
+        "description": "Codex via jarvisai.to. Needs your JarvisAI key (/jarvisai set on Telegram).",
+    },
+    "jarvisai-astra": {
+        "provider": "jarvisai",
+        "label": "JarvisAI GPT-6.3 Astra",
+        "description": "Strongest Codex via jarvisai.to; may be paused there — falls back to Sol automatically. Needs your JarvisAI key.",
+    },
+    "jarvisai-6": {
+        "provider": "jarvisai",
+        "label": "JarvisAI GPT-6 Astra",
+        "description": "Codex via jarvisai.to. Needs your JarvisAI key (/jarvisai set on Telegram).",
+    },
     "deepseek": {
         "provider": "openrouter",
         "label": "DeepSeek R1 (OpenRouter free)",
@@ -84,7 +99,7 @@ def set_active_model(model_id: str) -> str | None:
 def list_models_text() -> str:
     """The model list, for /model with no argument."""
     active = get_active_model()
-    lines = ["Pick a brain for Jarvis (all free, no card):"]
+    lines = ["Pick a brain for Jarvis:"]
     for model_id, info in MODELS.items():
         mark = " ← current" if model_id == active else ""
         lines.append(

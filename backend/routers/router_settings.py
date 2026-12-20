@@ -87,6 +87,27 @@ async def delete_credential(key: str):
 
 
 # --------------------------------------------------------------------
+# JarvisAI (jarvisai.to) provider status — never returns the key.
+# Set the key with PUT /api/settings/credentials
+# {"key": "jarvisai_api_key", "value": "..."}, via JARVISAI_API_KEY
+# env, or on Telegram with /jarvisai set.
+# --------------------------------------------------------------------
+
+@router.get("/jarvisai")
+async def jarvisai_status() -> Dict[str, Any]:
+    from backend.services.jarvisai_service import status
+
+    return status()
+
+
+@router.get("/skills")
+async def list_installed_skills() -> List[Dict[str, Any]]:
+    from backend.services.skill_manager import list_skills
+
+    return list_skills()
+
+
+# --------------------------------------------------------------------
 # Tool registry introspection
 # --------------------------------------------------------------------
 

@@ -31,80 +31,28 @@ from backend.tools import tool, RiskTier
 
 @tool(
     name="files.read",
-    description="Read a UTF-8 text file from the workspace. Returns the file contents as a string.",
+    description="Read a UTF-8 text file inside the workspace. Returns content plus sha256 (pass it back as expected_sha256 when editing). Secret files (.env, keys) are refused.",
     parameters={
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "Path to the file to read."},
+            "path": {"type": "string", "description": "Workspace-relative path."},
+            "start_line": {"type": "integer", "default": 1},
+            "max_lines": {"type": "integer"},
         },
         "required": ["path"],
     },
     risk_tier=RiskTier.TIER_0_OBSERVE,
     category="filesystem",
 )
-async def files_read(path: str) -> str:
-    p = Path(path)
-    if not p.is_file():
-        raise FileNotFoundError(f"not a file: {path}")
-    # Cap at 1 MiB so a giant log can't OOM the agent.
-    if p.stat().st_size > 1 * 1024 * 1024:
-        raise ValueError(f"file too large (>1MiB): {path}")
-    return p.read_text(encoding="utf-8", errors="replace")
+async def files_read(path: str, start_line: int = 1, max_lines: int | None = None) -> Dict[str, Any]:
+    from backend.services.file_tools import read_file
 
-
-@tool(
-    name="files.write",
-    description="Write text content to a file. Overwrites the file if it exists; creates parent directories as needed.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "content": {"type": "string"},
-        },
-        "required": ["path", "content"],
-    },
-    risk_tier=RiskTier.TIER_1_REVERSIBLE,
-    category="filesystem",
-)
-async def files_write(path: str, content: str) -> Dict[str, Any]:
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content, encoding="utf-8")
-    return {"path": str(p.resolve()), "bytes": len(content)}
-
-
-@tool(
-    name="files.edit",
-    description="Replace one exact substring with another inside a file. Fails if the old string is not present or appears more than once unless replace_all=true.",
-    parameters={
-        "type": "object",
-        "properties": {
-            "path": {"type": "string"},
-            "old": {"type": "string"},
-            "new": {"type": "string"},
-            "replace_all": {"type": "boolean", "default": False},
-        },
-        "required": ["path", "old", "new"],
-    },
-    risk_tier=RiskTier.TIER_1_REVERSIBLE,
-    category="filesystem",
-)
-async def files_edit(path: str, old: str, new: str, replace_all: bool = False) -> Dict[str, Any]:
-    p = Path(path)
-    text = p.read_text(encoding="utf-8")
-    count = text.count(old)
-    if count == 0:
-        raise ValueError("old string not found in file")
-    if count > 1 and not replace_all:
-        raise ValueError(f"old string appears {count} times; pass replace_all=true")
-    updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-    p.write_text(updated, encoding="utf-8")
-    return {"path": str(p.resolve()), "replaced": count if replace_all else 1}
+    return read_file(path, start_line=start_line, max_lines=max_lines)
 
 
 @tool(
     name="files.list",
-    description="List files and directories under a path. Returns a list of names (relative to the path).",
+    description="List a workspace directory (bounded, sorted). Returns entries with name/path/type/size.",
     parameters={
         "type": "object",
         "properties": {
@@ -115,18 +63,98 @@ async def files_edit(path: str, old: str, new: str, replace_all: bool = False) -
     risk_tier=RiskTier.TIER_0_OBSERVE,
     category="filesystem",
 )
-async def files_list(path: str = ".", recursive: bool = False) -> List[str]:
-    root = Path(path)
-    if not root.exists():
-        raise FileNotFoundError(path)
-    if recursive:
-        return [str(p.relative_to(root)) for p in root.rglob("*")]
-    return [p.name for p in root.iterdir()]
+async def files_list(path: str = ".", recursive: bool = False) -> Dict[str, Any]:
+    from backend.services.file_tools import list_files
+
+    return list_files(path, recursive=recursive)
+
+
+@tool(
+    name="files.create",
+    description="Create a NEW text file in the workspace (atomic write, parent dirs created). Fails if it already exists unless overwrite=true. dry_run=true returns a diff preview without writing.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "content": {"type": "string"},
+            "overwrite": {"type": "boolean", "default": False},
+            "dry_run": {"type": "boolean", "default": False},
+        },
+        "required": ["path", "content"],
+    },
+    risk_tier=RiskTier.TIER_1_REVERSIBLE,
+    category="filesystem",
+)
+async def files_create(
+    path: str, content: str, overwrite: bool = False, dry_run: bool = False
+) -> Dict[str, Any]:
+    from backend.services.file_tools import create_file
+
+    return create_file(path, content, overwrite=overwrite, dry_run=dry_run)
+
+
+@tool(
+    name="files.write",
+    description="Create or overwrite a text file in the workspace. Atomic write; previous content is backed up to .jarvis-backups/ and a diff preview is returned. dry_run=true previews only.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "content": {"type": "string"},
+            "dry_run": {"type": "boolean", "default": False},
+        },
+        "required": ["path", "content"],
+    },
+    risk_tier=RiskTier.TIER_1_REVERSIBLE,
+    category="filesystem",
+)
+async def files_write(path: str, content: str, dry_run: bool = False) -> Dict[str, Any]:
+    from backend.services.file_tools import write_file
+
+    return write_file(path, content, dry_run=dry_run)
+
+
+@tool(
+    name="files.edit",
+    description="Replace one exact substring inside a workspace file. Atomic write with backup + diff preview. Fails if old is missing/ambiguous, or if expected_sha256 no longer matches (file changed since read). dry_run=true previews the diff without writing.",
+    parameters={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "old": {"type": "string"},
+            "new": {"type": "string"},
+            "replace_all": {"type": "boolean", "default": False},
+            "dry_run": {"type": "boolean", "default": False},
+            "expected_sha256": {"type": "string"},
+        },
+        "required": ["path", "old", "new"],
+    },
+    risk_tier=RiskTier.TIER_1_REVERSIBLE,
+    category="filesystem",
+)
+async def files_edit(
+    path: str,
+    old: str,
+    new: str,
+    replace_all: bool = False,
+    dry_run: bool = False,
+    expected_sha256: str | None = None,
+) -> Dict[str, Any]:
+    from backend.services.file_tools import edit_file
+
+    return edit_file(
+        path,
+        old,
+        new,
+        replace_all=replace_all,
+        dry_run=dry_run,
+        expected_sha256=expected_sha256,
+    )
 
 
 @tool(
     name="files.search",
-    description="Recursive grep for a regex inside files under a directory. Returns up to 50 matches with file, line number, and line content.",
+    description="Recursive grep for a regex inside workspace files. Returns up to 50 matches with file, line number, and line content. Secret/binary files are skipped.",
     parameters={
         "type": "object",
         "properties": {
@@ -140,32 +168,36 @@ async def files_list(path: str = ".", recursive: bool = False) -> List[str]:
     category="filesystem",
 )
 async def files_search(pattern: str, path: str = ".", include: str = "") -> List[Dict[str, Any]]:
+    import fnmatch
     import re
+
+    from backend.services.file_tools import list_files, read_file
+
     rx = re.compile(pattern)
-    root = Path(path)
+    listing = list_files(path, recursive=True, max_entries=500)
     results: List[Dict[str, Any]] = []
-    for fp in root.rglob("*"):
-        if not fp.is_file():
+    for entry in listing["entries"]:
+        if entry["type"] != "file":
             continue
-        if include:
-            import fnmatch
-            if not fnmatch.fnmatch(fp.name, include):
-                continue
-        if fp.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
-                                  ".mp3", ".mp4", ".wav", ".avi",
-                                  ".zip", ".gz", ".tar",
-                                  ".db", ".sqlite", ".pyc", ".so", ".dll", ".exe"}:
+        if include and not fnmatch.fnmatch(entry["name"], include):
+            continue
+        if Path(entry["name"]).suffix.lower() in {
+            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
+            ".mp3", ".mp4", ".wav", ".avi", ".zip", ".gz", ".tar",
+            ".db", ".sqlite", ".pyc", ".so", ".dll", ".exe",
+        }:
             continue
         try:
-            if fp.stat().st_size > 1024 * 1024:
-                continue
-            for i, line in enumerate(fp.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
-                if rx.search(line):
-                    results.append({"file": str(fp), "line": i, "content": line[:200]})
-                    if len(results) >= 50:
-                        return results
-        except Exception:
+            content = read_file(entry["path"])["content"]
+        except (OSError, ValueError):
             continue
+        for i, line in enumerate(content.splitlines(), start=1):
+            if rx.search(line):
+                results.append(
+                    {"file": entry["path"], "line": i, "content": line[:200]}
+                )
+                if len(results) >= 50:
+                    return results
     return results
 
 

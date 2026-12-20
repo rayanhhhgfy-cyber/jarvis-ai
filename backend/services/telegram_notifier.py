@@ -119,8 +119,12 @@ TELEGRAM_COMMANDS: list[dict[str, str]] = [
      "usage": "/tiktok"},
     {"command": "call", "description": "Jarvis calls you — tap the link to answer",
      "usage": "/call"},
-    {"command": "model", "description": "Switch Jarvis's brain: groq-120b, groq-20b, gemini, deepseek",
-     "usage": "/model gemini"},
+    {"command": "model", "description": "Switch Jarvis's brain: groq, gemini, deepseek, jarvisai",
+     "usage": "/model jarvisai-sol"},
+    {"command": "jarvisai", "description": "JarvisAI (jarvisai.to) key: status, set, remove",
+     "usage": "/jarvisai set"},
+    {"command": "skills", "description": "Skills: list, install <url>, enable/disable/remove <name>",
+     "usage": "/skills install https://github.com/owner/repo"},
 ]
 
 # True once set_telegram_commands() has succeeded at least once on this
@@ -169,6 +173,40 @@ async def send_telegram_message(
         return bool(resp.json().get("ok"))
     except Exception as e:
         log.warning("telegram_send_error", error=str(e))
+        return False
+    finally:
+        if own_client:
+            await client.aclose()
+
+
+async def delete_telegram_message(
+    chat_id: str, message_id: int, client: httpx.AsyncClient | None = None
+) -> bool:
+    """Delete one message (used to erase a pasted API key). Never raises.
+
+    Telegram only lets a bot delete messages in some chats and within
+    48 hours, so callers must also warn Sir to delete it himself when
+    this returns False.
+    """
+    configured = _configured()
+    if not configured or not chat_id or not message_id:
+        return False
+    token, _chat_id = configured
+    own_client = client is None
+    if own_client:
+        client = httpx.AsyncClient(timeout=15.0)
+    assert client is not None
+    try:
+        resp = await client.post(
+            _TELEGRAM_API.format(token=token, method="deleteMessage"),
+            json={"chat_id": chat_id, "message_id": message_id},
+        )
+        if resp.status_code != 200:
+            log.warning("telegram_delete_failed", status_code=resp.status_code)
+            return False
+        return bool(resp.json().get("ok"))
+    except Exception:
+        log.warning("telegram_delete_error")
         return False
     finally:
         if own_client:

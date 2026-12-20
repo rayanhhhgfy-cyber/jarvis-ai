@@ -68,6 +68,10 @@ def _looks_like_secret(text: str) -> bool:
         return True
     if "#httponly_" in lowered:
         return True
+    # A bare API key paste (e.g. a jarvisai.to key) must never land
+    # in history / LLM context either.
+    if re.fullmatch(r"sk-[A-Za-z0-9_\-]{16,}", stripped):
+        return True
     return False
 
 
@@ -155,7 +159,7 @@ _TELEGRAM_SYSTEM = (
     "38 slash commands: /send /summarize /schedule /remind /busy /free "
     "/remember /search /rules /addrule /delrule /unmute /birthdaymsg "
     "/welcomemsg /activity /briefing /status /cancel /responder /connect "
-    "/disconnect /call /block /unblock /rule /lesson /memory /github /vercel "
+    "/disconnect /call /block /unblock /rule /lesson /memory /github /vercel /jarvisai "
     "/connectors /gmail /calendar /drive /whatsapp /x /tiktok. "
     "Already built — never suggest these as new ideas: reminders, "
     "summaries, voice-to-text, scheduled messages, contact memory, "
@@ -220,7 +224,7 @@ _UNBLOCK_RE = re.compile(r"^unblock\s+(\S+(?:\s+\S+)?)\s*$", re.IGNORECASE)
 # change Jarvis's brain in plain words, same as /model.
 _MODEL_SWITCH_RE = re.compile(
     r"^(?:switch|change)(?:\s+the)?\s+(?:model\s+)?to\s+(\S+)\s*$"
-    r"|^use\s+(?:model\s+)?(gemini|deepseek|groq-? ?120b|groq-? ?20b)\s*$",
+    r"|^use\s+(?:model\s+)?(gemini|deepseek|groq-? ?120b|groq-? ?20b|jarvisai(?:-(?:sol|astra|6))?)\s*$",
     re.IGNORECASE,
 )
 # "find the message where <name> mentioned <query>" / "search for <query>".
@@ -254,7 +258,7 @@ _DIRECT_COMMANDS = {
     "start", "help", "activity", "briefing", "status", "cancel", "responder",
     "connect", "disconnect", "call", "block", "unblock", "rule", "lesson",
     "memory", "github", "vercel", "connectors", "gmail", "calendar",
-    "drive", "whatsapp", "x", "tiktok", "model",
+    "drive", "whatsapp", "x", "tiktok", "model", "jarvisai", "skills",
 }
 
 # Chat id -> platform waiting for cookies after /connect. In-memory only:
@@ -276,6 +280,12 @@ _pending_oauth_client: dict[str, str] = {}
 # Chat id -> WhatsApp connect stage: "token" (waiting for the permanent
 # token) or "phone" (waiting for the phone number id).
 _pending_whatsapp: dict[str, str] = {}
+
+# Chats waiting to paste a jarvisai.to API key after /jarvisai set.
+# The key message is eaten before history/LLM, stored encrypted in
+# the credentials vault, never logged or echoed, and the bot tries
+# to delete Sir's key message from the chat.
+_pending_jarvisai_key: set[str] = set()
 
 # Command -> natural-language template. "{args}" is the text after the
 # command. These reuse the intent handlers below, so a slash command
@@ -1577,10 +1587,194 @@ def _handle_model(arg: str) -> str:
         key_note = " (needs GEMINI_API_KEY — a free key from Google AI Studio)"
     elif switched == "deepseek":
         key_note = " (needs OPENROUTER_API_KEY — a free key from openrouter.ai)"
+    elif switched.startswith("jarvisai"):
+        from backend.services.jarvisai_service import is_configured
+
+        key_note = (
+            " (JarvisAI key saved)"
+            if is_configured()
+            else " (needs your jarvisai.to key — send /jarvisai set)"
+        )
     return (
         f"Brain switched to {switched} ({info['label']}){key_note}. "
         f"Current model: {get_active_model()}."
     )
+
+
+
+def _jarvisai_status_text() -> str:
+    from backend.services.jarvisai_service import status
+    from backend.services.model_settings import get_active_model
+
+    info = status()
+    configured = "yes — key saved (encrypted)" if info["configured"] else "no key yet"
+    return (
+        "JarvisAI (jarvisai.to) — Codex/GPT models only; Claude is "
+        "disabled on that relay.\n"
+        f"Key configured: {configured}.\n"
+        f"Current brain: {get_active_model()}.\n"
+        "Models: /model jarvisai-sol (gpt-6.1-sol), "
+        "/model jarvisai-astra (gpt-6.3-astra, may be paused — falls "
+        "back to Sol), /model jarvisai-6 (gpt-6-astra).\n"
+        "Commands: /jarvisai set — save your key, /jarvisai test — "
+        "check it works, /jarvisai remove — delete the saved key."
+    )
+
+
+def _handle_jarvisai_command(chat_id: str, arg: str) -> str:
+    """The /jarvisai command: status / set / remove (test is async)."""
+    action = (arg or "").strip().lower()
+    if action in ("", "status"):
+        return _jarvisai_status_text()
+    if action == "set":
+        _pending_jarvisai_key.add(chat_id)
+        return (
+            "Paste your jarvisai.to API key as your next message. "
+            "I'll store it encrypted, never show or log it, and try to "
+            "delete your key message from this chat. "
+            "⚠️ After sending, delete that message yourself too — "
+            "Telegram bots can't always delete your messages. "
+            "Send /cancel instead if you change your mind."
+        )
+    if action in ("remove", "delete", "disconnect"):
+        from backend.services.credentials_vault import credentials_vault
+
+        if credentials_vault.delete("jarvisai_api_key"):
+            return (
+                "JarvisAI key removed. If a JARVISAI_API_KEY env var is "
+                "also set on the server, that one still applies until "
+                "you remove it there."
+            )
+        return "No saved JarvisAI key to remove."
+    return "Usage: /jarvisai — /jarvisai set — /jarvisai test — /jarvisai remove"
+
+
+async def _handle_jarvisai_key_message(chat_id: str, message_id: int, raw: str) -> str:
+    """Store the pasted jarvisai.to key encrypted; erase the message.
+
+    The key is verified with a tiny real request BEFORE storing, is
+    never logged/echoed/recorded in history, and the bot attempts to
+    delete Sir's key message (with a manual-delete warning either way).
+    """
+    from backend.services.credentials_vault import credentials_vault
+    from backend.services.jarvisai_service import jarvisai_reply
+    from backend.services.telegram_notifier import delete_telegram_message
+
+    key = (raw or "").strip()
+    deleted = await delete_telegram_message(chat_id, message_id)
+    delete_note = (
+        "I deleted your key message from this chat."
+        if deleted
+        else "⚠️ I could not delete your key message — delete it yourself now."
+    )
+    if len(key) < 16 or " " in key or "\n" in key:
+        return (
+            "That doesn't look like an API key, so I saved nothing. "
+            f"{delete_note} Send /jarvisai set to try again."
+        )
+    probe = await jarvisai_reply(
+        [{"role": "user", "content": "Reply with exactly: OK"}],
+        model="jarvisai-sol",
+        max_output_tokens=16,
+        api_key=key,
+    )
+    if not probe:
+        return (
+            "That key didn't work (or jarvisai.to is unreachable), so I "
+            f"saved nothing. {delete_note} Check the key and send "
+            "/jarvisai set to try again."
+        )
+    credentials_vault.set("jarvisai_api_key", key, category="jarvisai")
+    return (
+        "JarvisAI key saved encrypted and verified working. "
+        f"{delete_note} Switch my brain with /model jarvisai-sol or "
+        "/model jarvisai-astra."
+    )
+
+
+async def _handle_jarvisai_test() -> str:
+    from backend.services.jarvisai_service import is_configured, jarvisai_reply
+
+    if not is_configured():
+        return "No JarvisAI key saved yet — send /jarvisai set first."
+    reply = await jarvisai_reply(
+        [{"role": "user", "content": "Reply with exactly: OK"}],
+        model="jarvisai-sol",
+        max_output_tokens=16,
+    )
+    if reply:
+        return "JarvisAI key works — the relay answered."
+    return (
+        "JarvisAI did not answer. The key may be invalid, out of "
+        "credit, or the relay/model is paused. Try /jarvisai set with "
+        "a fresh key."
+    )
+
+
+
+async def _handle_skills_command(arg: str) -> str:
+    """The /skills command: list / install <url> / enable / disable / remove."""
+    from backend.services.skill_manager import (
+        SkillError,
+        disable_skill,
+        enable_skill,
+        install_from_url,
+        list_skills,
+        remove_skill,
+    )
+
+    parts = (arg or "").strip().split(maxsplit=1)
+    action = parts[0].lower() if parts else "list"
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    try:
+        if action in ("list", ""):
+            skills = list_skills()
+            if not skills:
+                return (
+                    "No skills installed. Install one with "
+                    "/skills install https://github.com/owner/repo "
+                    "(a repo/folder/zip containing SKILL.md)."
+                )
+            lines = ["Installed skills:"]
+            for skill in skills:
+                state = "on" if skill.get("enabled") else "off"
+                lines.append(
+                    f"• {skill['name']} [{state}] — {skill.get('description', '')}"
+                )
+            lines.append(
+                "/skills install <url> · /skills enable|disable|remove <name>"
+            )
+            return "\n".join(lines)
+        if action == "install":
+            if not rest:
+                return "Usage: /skills install https://github.com/owner/repo"
+            overwrite = rest.endswith(" overwrite")
+            url = rest[: -len(" overwrite")].strip() if overwrite else rest
+            installed = await install_from_url(url, overwrite=overwrite)
+            scripts = (
+                " It contains scripts — installed but never run automatically."
+                if installed.get("has_scripts")
+                else ""
+            )
+            return (
+                f"Skill installed: {installed['name']} — "
+                f"{installed['description']}{scripts} "
+                "It is enabled and loads into my replies."
+            )
+        if action in ("enable", "disable", "remove") and rest:
+            fn = {
+                "enable": enable_skill,
+                "disable": disable_skill,
+                "remove": remove_skill,
+            }[action]
+            result = fn(rest)
+            return f"Skill {result['name']}: {action} done."
+        return (
+            "Usage: /skills — /skills install <url> — "
+            "/skills enable|disable|remove <name>"
+        )
+    except SkillError as e:
+        return f"Skill operation refused: {e}"
 
 
 async def _handle_responder(responder: Any, text: str) -> str:
@@ -2251,6 +2445,7 @@ async def telegram_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         chat = message.get("chat") or {}
         chat_id = str(chat.get("id", ""))
         text = (message.get("text") or "").strip()
+        message_id = int(message.get("message_id") or 0)
         voice = message.get("voice") or {}
         if not chat_id:
             return {"ok": True}
@@ -2274,6 +2469,7 @@ async def telegram_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             _pending_connectors.pop(chat_id, None)
             _pending_oauth_client.pop(chat_id, None)
             _pending_whatsapp.pop(chat_id, None)
+            _pending_jarvisai_key.discard(chat_id)
             audio = await download_telegram_file(voice["file_id"])
             transcript = (
                 await transcribe_audio_bytes(audio) if audio else None
@@ -2306,6 +2502,7 @@ async def telegram_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             _pending_connectors.pop(chat_id, None)
             _pending_oauth_client.pop(chat_id, None)
             _pending_whatsapp.pop(chat_id, None)
+            _pending_jarvisai_key.discard(chat_id)
             if photo:
                 file_id = (photo[-1] or {}).get("file_id", "")
                 data = await download_telegram_file(file_id) if file_id else None
@@ -2340,6 +2537,7 @@ async def telegram_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         if text.startswith("/"):
             pending_platform = _pending_connect.pop(chat_id, None)
             pending_token = _pending_token.pop(chat_id, None)
+            _pending_jarvisai_key.discard(chat_id)
             if chat_id in _pending_connectors:
                 _pending_connectors.pop(chat_id, None)
                 pending_other = "connectors menu"
@@ -2364,6 +2562,12 @@ async def telegram_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         elif chat_id in _pending_whatsapp:
             await send_telegram_message(
                 await _handle_whatsapp_message(chat_id, text)
+            )
+            return {"ok": True}
+        elif chat_id in _pending_jarvisai_key:
+            _pending_jarvisai_key.discard(chat_id)
+            await send_telegram_message(
+                await _handle_jarvisai_key_message(chat_id, message_id, text)
             )
             return {"ok": True}
         elif chat_id in _pending_token:
@@ -2437,6 +2641,20 @@ async def telegram_webhook(payload: dict[str, Any]) -> dict[str, Any]:
                 elif value == "model":
                     await send_telegram_message(
                         _handle_model(text[len("/model"):].strip())
+                    )
+                elif value == "jarvisai":
+                    jarvisai_arg = text[len("/jarvisai"):].strip()
+                    if jarvisai_arg.lower() == "test":
+                        await send_telegram_message(
+                            await _handle_jarvisai_test()
+                        )
+                    else:
+                        await send_telegram_message(
+                            _handle_jarvisai_command(chat_id, jarvisai_arg)
+                        )
+                elif value == "skills":
+                    await send_telegram_message(
+                        await _handle_skills_command(text[len("/skills"):].strip())
                     )
                 elif value == "block":
                     await send_telegram_message(

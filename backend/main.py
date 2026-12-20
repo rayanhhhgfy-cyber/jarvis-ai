@@ -472,6 +472,7 @@ async def lifespan(app: FastAPI):
         # on import with the default ToolRegistry singleton.
         loaded = get_registry().load_plugins([
             "plugins.core_dev.plugin",
+            "plugins.skills.plugin",
             "plugins.code_sandbox.plugin",
             "plugins.documents.plugin",
             "plugins.communication.plugin",

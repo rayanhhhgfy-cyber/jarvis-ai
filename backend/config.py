@@ -24,6 +24,12 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     gemini_api_key: str = ""  # Google AI Studio key — DM-reply fallback (free tier)
     gemini_model: str = "gemini-2.5-flash"
+    # JarvisAI relay (jarvisai.to) — Codex/GPT models only, OpenAI
+    # Responses streaming. Sir sets his own key here, in the
+    # dashboard vault, or on Telegram with /jarvisai set.
+    jarvisai_api_key: str = ""
+    # Installed SKILL.md skills (skill_manager). Empty = ./storage/skills.
+    skills_dir: str = ""
 
     # ---- Model Config ----
     replicate_api_key: str = ""  # Replicate API token for video generation

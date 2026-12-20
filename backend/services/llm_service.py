@@ -204,6 +204,14 @@ class LLMService:
             # reach this brain too.
             sys_prompt += _vault_prompt_block()
 
+        # Installed skills (enabled only) load into every brain reply.
+        try:
+            from backend.services.skill_manager import prompt_block as _skills_block
+
+            sys_prompt += _skills_block()
+        except (OSError, RuntimeError, ValueError) as e:
+            log.debug("skills_prompt_failed", error=str(e))
+
         # 2. Inject user location dynamically if available
         location = None
         try:
@@ -284,6 +292,17 @@ class LLMService:
             )
             if deepseek_first:
                 return deepseek_first
+        elif active_model.startswith("jarvisai"):
+            from backend.services.jarvisai_service import jarvisai_reply
+
+            jarvisai_first = await jarvisai_reply(
+                messages,
+                model=active_model,
+                max_output_tokens=settings.llm_max_tokens,
+            )
+            if jarvisai_first:
+                return jarvisai_first
+            log.warning("jarvisai_unavailable_falling_through", model=active_model)
         primary_groq_model = (
             GROQ_MODEL_20B if active_model == "groq-20b" else GROQ_MODEL
         )

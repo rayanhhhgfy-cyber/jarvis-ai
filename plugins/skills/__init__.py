@@ -1,0 +1,1 @@
+"""Skills plugin package."""

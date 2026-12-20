@@ -465,7 +465,7 @@ async def generate_dm_reply(
             return reply
         return {
             "ok": False,
-            "error": "No LLM available: set GROQ_API_KEY or GEMINI_API_KEY.",
+            "error": "No LLM available: set GROQ_API_KEY, GEMINI_API_KEY or a JarvisAI key (/jarvisai set).",
         }
     finally:
         if own_client:
@@ -499,6 +499,21 @@ async def _reply_for_active_model(
         )
         if reply:
             return {"ok": True, "reply": reply, "model": "gemini"}
+    elif active.startswith("jarvisai"):
+        from backend.services.jarvisai_service import jarvisai_reply
+
+        text = await jarvisai_reply(
+            _messages(
+                sender_name, incoming_text, first_reply, is_group, web_context,
+                last_reply=last_reply,
+            ),
+            model=active,
+            max_output_tokens=300,
+            client=client,
+        )
+        completed = _complete_reply(text or "")
+        if completed:
+            return {"ok": True, "reply": completed, "model": active}
     elif active == "deepseek":
         reply = await _openrouter_reply(
             sender_name, incoming_text, client, first_reply, is_group, web_context,
