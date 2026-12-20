@@ -1,0 +1,45 @@
+# Vercel deployment config for JARVIS OMEGA.
+# The full local/Render dependency set stays in requirements.txt; this is the
+# trimmed serverless set (heavy/native/local-only packages excluded:
+# chromadb, opencv, playwright, faster-whisper, pandas, ccxt, instagrapi,
+# scrapling, sounddevice, etc. — those features degrade gracefully).
+[project]
+name = "jarvis-ai"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.34.0",
+    "python-dotenv==1.1.0",
+    "pydantic==2.12.5",
+    "pydantic-settings==2.9.1",
+    "python-multipart==0.0.20",
+    "websockets==14.2",
+    "httpx==0.28.1",
+    "aiohttp==3.11.16",
+    "aiosqlite==0.21.0",
+    "PyJWT==2.10.1",
+    "bcrypt==4.3.0",
+    "cryptography==44.0.2",
+    "apscheduler==3.11.0",
+    "pywebpush==2.0.1",
+    "Pillow==13.0.0",
+    "python-docx==1.1.2",
+    "openpyxl==3.1.5",
+    "pypdf==5.4.0",
+    "chardet==5.2.0",
+    "psutil==6.1.1",
+    "structlog==25.1.0",
+    "uuid6==2024.7.10",
+    "orjson==3.13.0",
+    "ddgs==9.16.1",
+    "edge-tts==7.3.1",
+    "feedparser==6.0.12",
+    "icalendar==7.2.2",
+    "qrcode==8.2",
+    "beautifulsoup4==4.12.3",
+    "python-telegram-bot==22.8",
+]
+
+[tool.vercel]
+entrypoint = "backend.main:app"
