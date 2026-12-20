@@ -540,4 +540,6 @@ def test_connector_commands_registered():
     assert "x" in names
     assert "tiktok" in names
     assert "model" in names
-    assert len(names) == 39
+    assert "jarvisai" in names
+    assert "skills" in names
+    assert len(names) == 41
