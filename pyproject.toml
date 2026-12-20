@@ -44,3 +44,4 @@ dependencies = [
 [tool.vercel]
 entrypoint = "backend.vercel_app:app"
 # Entrypoint wrapper handles Vercel read-only filesystem (see backend/vercel_app.py).
+# BACKEND_SECRET_KEY / ENCRYPTION_KEY must exist in Vercel project env.
